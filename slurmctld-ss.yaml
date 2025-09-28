@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: slurmctld-hs
+  namespace: slurm
+spec:
+  clusterIP: None
+  selector: { app: slurmctld }
+  ports: [{ name: ctl, port: 6817, targetPort: 6817 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: slurmctld
+  namespace: slurm
+spec:
+  serviceName: slurmctld-hs
+  replicas: 1
+  selector: { matchLabels: { app: slurmctld } }
+  template:
+    metadata: { labels: { app: slurmctld } }
+    spec:
+      volumes:
+      - name: slurm-conf   # only slurm.conf via subPath
+        configMap: { name: slurm-conf }
+      - name: munge-key
+        secret:
+          secretName: munge-key
+          items: [{ key: munge.key, path: munge.key }]
+      - name: run          # shared socket
+        emptyDir: {}
+      - name: state        # slurmctld state (use PVC later)
+        emptyDir: {}
+      - name: munge-lib
+        emptyDir: {}
+      - name: munge-log
+        emptyDir: {}
+      containers:
+      # MUNGE sidecar (runs forever in foreground)
+      - name: munged
+        image: slurm-lab:jammy-slurm-21
+        command: ["/bin/bash","-lc"]
+        args:
+          - |
+            set -e
+            install -d -o munge -g munge -m 0700 /var/lib/munge /run/munge /var/log/munge
+            install -m 0400 /munge-secret/munge.key /run/munge/munge.key
+            chown munge:munge /run/munge/munge.key
+            exec su -s /bin/bash -c "/usr/sbin/munged -F --num-threads=10 \
+              --key-file /run/munge/munge.key \
+              --socket   /run/munge/munge.socket.2 \
+              --pidfile  /run/munge/munged.pid" munge
+        volumeMounts:
+        - { name: munge-key,  mountPath: /munge-secret }
+        - { name: run,        mountPath: /run }
+        - { name: munge-lib,  mountPath: /var/lib/munge }
+        - { name: munge-log,  mountPath: /var/log/munge }
+      # Slurm controller
+      - name: slurmctld
+        image: slurm-lab:jammy-slurm-21
+        command: ["/bin/bash","-lc"]
+        args:
+          - |
+            set -e
+            # wait for MUNGE socket
+            for i in {1..60}; do [ -S /run/munge/munge.socket.2 ] && break; sleep 1; done
+            [ -S /run/munge/munge.socket.2 ] || { echo "munged socket not found"; exit 1; }
+            exec /usr/sbin/slurmctld -Dvv
+        ports: [{ name: ctl, containerPort: 6817 }]
+        volumeMounts:
+        - { name: slurm-conf, mountPath: /etc/slurm/slurm.conf, subPath: slurm.conf }
+        - { name: run,        mountPath: /run }
+        - { name: state,      mountPath: /var/spool/slurm }

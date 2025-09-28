@@ -1,0 +1,52 @@
+# slurmd-ubuntu.yaml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: slurmd
+  namespace: slurm
+spec:
+  selector: { matchLabels: { app: slurmd } }
+  template:
+    metadata: { labels: { app: slurmd } }
+    spec:
+      hostPID: true
+      containers:
+      - name: slurmd
+        image: ubuntu:22.04
+        securityContext: { privileged: true }   # keeps cgroup/sched friction low in a lab
+        env:
+        - name: DEBIAN_FRONTEND
+          value: noninteractive
+        command: ["/bin/bash","-lc"]
+        args:
+          - |
+            set -e
+            apt-get update
+            apt-get install -y --no-install-recommends slurm-wlm munge ca-certificates curl && rm -rf /var/lib/apt/lists/*
+            mkdir -p /run/munge /var/spool/slurmd
+            # perms for munge key
+            install -m 0400 /etc/munge/munge.key /etc/munge/munge.key
+            chown root:root /etc/munge/munge.key
+            # derive a stable node name
+            NODE_NAME=$(hostname | sed 's/\./-/g')
+            echo "NodeName=${NODE_NAME} CPUs=2 RealMemory=2048" >> /etc/slurm/slurm.conf
+            echo "PartitionName=debug Nodes=ALL Default=YES MaxTime=INFINITE State=UP" >> /etc/slurm/slurm.conf
+            # start munge + slurmd
+            munged -F --key-file /etc/munge/munge.key &
+            exec /usr/sbin/slurmd -Dvv
+        volumeMounts:
+        - { name: slurm-conf, mountPath: /etc/slurm }
+        - { name: munge-key, mountPath: /etc/munge }
+        - { name: spool, mountPath: /var/spool/slurmd }
+        - { name: run, mountPath: /run }
+      volumes:
+      - name: slurm-conf
+        configMap: { name: slurm-conf }
+      - name: munge-key
+        secret:
+          secretName: munge-key
+          items: [{ key: munge.key, path: munge.key }]
+      - name: spool
+        emptyDir: {}
+      - name: run
+        emptyDir: {}

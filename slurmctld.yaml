@@ -1,0 +1,57 @@
+# slurmctld.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slurmctld
+  namespace: slurm
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: slurmctld } }
+  template:
+    metadata: { labels: { app: slurmctld } }
+    spec:
+      containers:
+      - name: slurmctld
+        image: csniper/slurm:24.11-deb
+        command: ["/bin/bash","-lc"]
+        args:
+          - |
+            set -e
+            mkdir -p /run/munge /var/spool/slurm
+            chown -R slurm:slurm /var/spool/slurm || true
+            # start munge in foreground in background
+            munged -F --key-file /etc/munge/munge.key &
+            # start controller
+            exec /usr/sbin/slurmctld -Dvv
+        ports:
+        - containerPort: 6817
+        env:
+        - { name: SLURM_CONF, value: /etc/slurm/slurm.conf }
+        volumeMounts:
+        - { name: slurm-conf, mountPath: /etc/slurm }
+        - { name: munge-key, mountPath: /etc/munge }
+        - { name: state, mountPath: /var/spool/slurm }
+        - { name: run, mountPath: /run }
+      volumes:
+      - name: slurm-conf
+        configMap: { name: slurm-conf }
+      - name: munge-key
+        secret:
+          secretName: munge-key
+          items: [{ key: munge.key, path: munge.key }]
+      - name: state
+        emptyDir: {}
+      - name: run
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: slurmctld
+  namespace: slurm
+spec:
+  selector: { app: slurmctld }
+  ports:
+  - name: ctl
+    port: 6817
+    targetPort: 6817

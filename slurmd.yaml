@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: slurmd
+  namespace: slurm
+spec:
+  selector: { matchLabels: { app: slurmd } }
+  template:
+    metadata: { labels: { app: slurmd } }
+    spec:
+      hostPID: true
+      volumes:
+      - name: slurm-conf
+        configMap: { name: slurm-conf }
+      - name: munge-key
+        secret:
+          secretName: munge-key
+          items: [{ key: munge.key, path: munge.key }]
+      - name: run
+        emptyDir: {}
+      - name: spool
+        emptyDir: {}
+      - name: munge-lib
+        emptyDir: {}
+      - name: munge-log
+        emptyDir: {}
+      containers:
+      - name: munged
+        image: slurm-lab:jammy-slurm-21
+        command: ["/bin/bash","-lc"]
+        args:
+          - |
+            set -e
+            install -d -o munge -g munge -m 0700 /var/lib/munge /run/munge /var/log/munge
+            install -m 0400 /munge-secret/munge.key /run/munge/munge.key
+            chown munge:munge /run/munge/munge.key
+            exec su -s /bin/bash -c "/usr/sbin/munged -F --num-threads=10 \
+              --key-file /run/munge/munge.key \
+              --socket   /run/munge/munge.socket.2 \
+              --pidfile  /run/munge/munged.pid" munge
+        volumeMounts:
+        - { name: munge-key,  mountPath: /munge-secret }
+        - { name: run,        mountPath: /run }
+        - { name: munge-lib,  mountPath: /var/lib/munge }
+        - { name: munge-log,  mountPath: /var/log/munge }
+      - name: slurmd
+        image: slurm-lab:jammy-slurm-21
+        securityContext: { privileged: true }
+        env:
+        - name: K8S_NODE_NAME
+          valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+        command: ["/bin/bash","-lc"]
+        args:
+          - |
+            set -e
+            for i in {1..60}; do [ -S /run/munge/munge.socket.2 ] && break; sleep 1; done
+            [ -S /run/munge/munge.socket.2 ] || { echo "munged socket not found"; exit 1; }
+            exec /usr/sbin/slurmd -N "${K8S_NODE_NAME}" -Dvv
+        volumeMounts:
+        - { name: slurm-conf, mountPath: /etc/slurm/slurm.conf, subPath: slurm.conf }
+        - { name: run,        mountPath: /run }
+        - { name: spool,      mountPath: /var/spool/slurmd }

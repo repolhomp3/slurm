@@ -1,0 +1,62 @@
+# slurmctld-ubuntu.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: slurmctld
+  namespace: slurm
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: slurmctld } }
+  template:
+    metadata: { labels: { app: slurmctld } }
+    spec:
+      containers:
+      - name: slurmctld
+        image: ubuntu:22.04
+        env:
+        - name: DEBIAN_FRONTEND
+          value: noninteractive
+        command: ["/bin/bash","-lc"]
+        args:
+          - |
+            set -e
+            apt-get update
+            apt-get install -y --no-install-recommends slurm-wlm munge ca-certificates curl && rm -rf /var/lib/apt/lists/*
+            mkdir -p /run/munge /var/spool/slurm
+            # munge key perms (MUNGE can be picky)
+            install -m 0400 /etc/munge/munge.key /etc/munge/munge.key
+            chown root:root /etc/munge/munge.key
+            # start munge in bg, then slurmctld in fg
+            munged -F --key-file /etc/munge/munge.key &
+            exec /usr/sbin/slurmctld -Dvv
+        ports:
+        - containerPort: 6817
+        envFrom: []
+        volumeMounts:
+        - { name: slurm-conf, mountPath: /etc/slurm }
+        - { name: munge-key, mountPath: /etc/munge }
+        - { name: state, mountPath: /var/spool/slurm }
+        - { name: run, mountPath: /run }
+      volumes:
+      - name: slurm-conf
+        configMap: { name: slurm-conf }
+      - name: munge-key
+        secret:
+          secretName: munge-key
+          items: [{ key: munge.key, path: munge.key }]
+      - name: state
+        emptyDir: {}
+      - name: run
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: slurmctld
+  namespace: slurm
+spec:
+  selector: { app: slurmctld }
+  ports:
+  - name: ctl
+    port: 6817
+    targetPort: 6817
